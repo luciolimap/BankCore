@@ -1,29 +1,31 @@
 # BankCore
 
+**English** · [Português](README.pt-BR.md)
+
 [![CI](https://github.com/luciolimap/BankCore/actions/workflows/ci.yml/badge.svg)](https://github.com/luciolimap/BankCore/actions/workflows/ci.yml)
 
-Um núcleo bancário sendo modernizado de monólito para microsserviços — contas e transações desacopladas, comunicando-se por eventos, com consistência eventual e idempotência.
+A core banking system being modernised from a monolith into microservices: accounts and transactions are decoupled, communicate through events, and rely on eventual consistency and idempotency.
 
-## O problema
+## The problem
 
-Bancos tradicionais costumam ter um "core bancário" monolítico: uma aplicação única, um banco de dados compartilhado entre todos os módulos (contas, transações, cartões, clientes), lote noturno para consolidar saldos e um ciclo de deploy mensal, porque qualquer mudança arrisca quebrar o sistema inteiro.
+Traditional banks often run a monolithic core banking system: a single application, one database shared by every module (accounts, transactions, cards, customers), an overnight batch to consolidate balances and a monthly release cycle, because any change risks breaking the whole system.
 
-Isso trava a evolução: um time não consegue evoluir "transações" sem coordenar com o time de "contas"; um bug em um módulo pode derrubar todos os outros; escalar horizontalmente significa escalar o monólito inteiro, mesmo que só uma parte esteja sob carga.
+This blocks progress. One team cannot evolve "transactions" without coordinating with the "accounts" team; a bug in one module can bring down all the others; and scaling horizontally means scaling the entire monolith, even when only one part is under load.
 
-## A proposta
+## The approach
 
-BankCore decompõe esse núcleo em dois microsserviços por capacidade de negócio:
+BankCore splits this core into two microservices along business capabilities:
 
-- **Accounts** — dono do saldo e do cadastro de contas.
-- **Transactions** — dono do registro de depósitos, saques e transferências.
+- **Accounts**: owns balances and account records.
+- **Transactions**: owns the record of deposits, withdrawals and transfers.
 
-Cada serviço tem seu próprio banco de dados (*database-per-service*) e só se comunica com o outro por contrato assíncrono (eventos), nunca acessando o banco alheio diretamente. Isso permite deploy, escala e evolução independentes — o objetivo real de uma modernização para microsserviços, não só "dividir o código em pastas diferentes".
+Each service has its own database (*database per service*) and talks to the other only through an asynchronous contract (events), never reading the other's database directly. This allows independent deployment, scaling and evolution, which is the real goal of a microservices modernisation, rather than just "splitting the code into different folders".
 
-## Arquitetura
+## Architecture
 
 ```mermaid
 flowchart LR
-    Client[Cliente / Swagger] --> GW[Gateway YARP]
+    Client[Client / Swagger] --> GW[YARP Gateway]
     GW --> ACC[Accounts.API]
     GW --> TX[Transactions.API]
 
@@ -36,80 +38,80 @@ flowchart LR
     MQ -- TransactionApproved / TransactionRejected --> TX
 ```
 
-Cada serviço segue uma Clean Architecture leve: `Domain` (regras de negócio puras) → `Application` (casos de uso) → `Infrastructure` (EF Core, MassTransit) → `API` (controllers, DI).
+Each service follows a lightweight Clean Architecture: `Domain` (pure business rules) → `Application` (use cases) → `Infrastructure` (EF Core, MassTransit) → `API` (controllers, DI).
 
-### Fluxo de uma transação (mini-saga coreografada)
+### Transaction flow (choreographed mini-saga)
 
 ```mermaid
 sequenceDiagram
-    participant C as Cliente
+    participant C as Client
     participant TX as Transactions.API
     participant MQ as RabbitMQ
     participant ACC as Accounts.API
 
     C->>TX: POST /transactions/withdrawals
-    TX->>TX: cria Transaction (Pending)
+    TX->>TX: creates Transaction (Pending)
     TX-->>C: 202 Accepted
-    TX->>MQ: publica TransactionRegistered
-    MQ->>ACC: consome TransactionRegistered
-    alt saldo suficiente
-        ACC->>ACC: debita conta + grava ProcessedMessage
-        ACC->>MQ: publica TransactionApproved
-        MQ->>TX: consome TransactionApproved
+    TX->>MQ: publishes TransactionRegistered
+    MQ->>ACC: consumes TransactionRegistered
+    alt sufficient balance
+        ACC->>ACC: debits account + stores ProcessedMessage
+        ACC->>MQ: publishes TransactionApproved
+        MQ->>TX: consumes TransactionApproved
         TX->>TX: Transaction -> Approved
-    else saldo insuficiente
-        ACC->>MQ: publica TransactionRejected
-        MQ->>TX: consome TransactionRejected
+    else insufficient balance
+        ACC->>MQ: publishes TransactionRejected
+        MQ->>TX: consumes TransactionRejected
         TX->>TX: Transaction -> Rejected
     end
     C->>TX: GET /transactions/{id} (poll)
 ```
 
-O `202 Accepted` é intencional: a transação nasce `Pending` e o cliente consulta o status depois — essa é a materialização visível da consistência eventual entre os dois serviços.
+The `202 Accepted` response is intentional: the transaction starts as `Pending` and the client checks its status later. This is the visible form of eventual consistency between the two services.
 
 ## Stack
 
-- .NET 9 / C# — ASP.NET Core Web API
-- Entity Framework Core 9 (SQL Server em produção/Docker; SQLite como fallback de dev local)
-- MassTransit 8 + RabbitMQ (mensageria assíncrona); transporte in-memory como fallback de dev local
-- YARP (API Gateway)
+- .NET 9 / C#, ASP.NET Core Web API
+- Entity Framework Core 9 (SQL Server in production and Docker; SQLite as a local development fallback)
+- MassTransit 8 + RabbitMQ (asynchronous messaging); in-memory transport as a local development fallback
+- YARP (API gateway)
 - xUnit, FluentAssertions, MassTransit.Testing
 - Docker / Docker Compose
 - GitHub Actions (CI)
 
-## Como rodar
+## Running it
 
-### Opção 1 — Docker Compose (ambiente completo, recomendado)
+### Option 1: Docker Compose (full environment, recommended)
 
 ```bash
 docker compose up -d
 ```
 
-| Serviço | URL |
+| Service | URL |
 |---|---|
 | Gateway | http://localhost:8080 |
 | Accounts API (Swagger) | http://localhost:8081/swagger |
 | Transactions API (Swagger) | http://localhost:8082/swagger |
 | RabbitMQ (management) | http://localhost:15672 (guest/guest) |
 
-Smoke test (fluxo completo, incluindo o evento assíncrono real via RabbitMQ):
+Smoke test (full flow, including the real asynchronous event through RabbitMQ):
 
 ```bash
-# lista as contas seed
+# list the seeded accounts
 curl http://localhost:8081/api/accounts
 
-# faz um depósito (troque {accountId})
+# make a deposit (replace {accountId})
 curl -X POST http://localhost:8082/api/transactions/deposits \
   -H "Content-Type: application/json" \
   -d '{"accountId":"{accountId}","amount":100}'
 
-# consulta o status (Approved após alguns instantes)
+# check the status (Approved after a few moments)
 curl http://localhost:8082/api/transactions/{transactionId}
 ```
 
-### Opção 2 — Local sem Docker (desenvolvimento rápido)
+### Option 2: Locally without Docker (quick development)
 
-Cada serviço roda isoladamente com `dotnet run`, usando SQLite e o transporte MassTransit in-memory (ambiente `Development`, já configurado em `appsettings.Development.json`).
+Each service runs on its own with `dotnet run`, using SQLite and the MassTransit in-memory transport (`Development` environment, already configured in `appsettings.Development.json`).
 
 ```bash
 dotnet run --project src/Accounts/BankCore.Accounts.API --urls http://localhost:5050
@@ -117,64 +119,70 @@ dotnet run --project src/Transactions/BankCore.Transactions.API --urls http://lo
 dotnet run --project src/Gateway/BankCore.Gateway --urls http://localhost:5000
 ```
 
-> **Importante:** o transporte in-memory do MassTransit é local ao processo. Como Accounts.API e Transactions.API rodam em processos separados, elas **não trocam eventos entre si** nesse modo — cada API funciona isoladamente via HTTP. O fluxo assíncrono real (evento cruzando serviços) é demonstrado por dois caminhos: os [testes automatizados do consumer](#testes) (que rodam os dois lados no mesmo processo de teste) e o `docker compose up`, onde o RabbitMQ real conecta os dois serviços.
+> **Important:** the MassTransit in-memory transport is local to the process. Because Accounts.API and Transactions.API run in separate processes, they **do not exchange events** in this mode; each API works on its own over HTTP. The real asynchronous flow (an event crossing services) is demonstrated in two ways: the [automated consumer tests](#tests), which run both sides in the same test process, and `docker compose up`, where a real RabbitMQ instance connects the two services.
 
 ## Endpoints
 
 **Accounts.API**
 
-| Verbo | Rota | Descrição |
+| Method | Route | Description |
 |---|---|---|
-| POST | `/api/accounts` | Abre uma conta |
-| GET | `/api/accounts` | Lista contas |
-| GET | `/api/accounts/{id}` | Detalhe da conta |
-| GET | `/api/accounts/{id}/balance` | Saldo atual |
+| POST | `/api/accounts` | Opens an account |
+| GET | `/api/accounts` | Lists accounts |
+| GET | `/api/accounts/{id}` | Account details |
+| GET | `/api/accounts/{id}/balance` | Current balance |
 
 **Transactions.API**
 
-| Verbo | Rota | Descrição |
+| Method | Route | Description |
 |---|---|---|
-| POST | `/api/transactions/deposits` | Registra um depósito (202 Accepted) |
-| POST | `/api/transactions/withdrawals` | Registra um saque (202 Accepted) |
-| POST | `/api/transactions/transfers` | Registra uma transferência (202 Accepted) |
-| GET | `/api/transactions/{id}` | Status da transação |
-| GET | `/api/transactions?accountId={id}` | Extrato de uma conta |
+| POST | `/api/transactions/deposits` | Registers a deposit (202 Accepted) |
+| POST | `/api/transactions/withdrawals` | Registers a withdrawal (202 Accepted) |
+| POST | `/api/transactions/transfers` | Registers a transfer (202 Accepted) |
+| GET | `/api/transactions/{id}` | Transaction status |
+| GET | `/api/transactions?accountId={id}` | Account statement |
 
-## Decisões de arquitetura (ADRs)
+## Architecture decision records (ADRs)
 
-- [0001 — Fronteiras dos microsserviços](docs/adr/0001-microservices-boundaries.md)
-- [0002 — Mensageria assíncrona com MassTransit](docs/adr/0002-async-messaging-masstransit.md)
-- [0003 — Um banco de dados por serviço](docs/adr/0003-database-per-service.md)
-- [0004 — Sem Outbox Pattern (ainda)](docs/adr/0004-no-outbox-yet.md)
+Written in Portuguese.
 
-## Consistência eventual e idempotência
+- [0001: Microservice boundaries](docs/adr/0001-microservices-boundaries.md)
+- [0002: Asynchronous messaging with MassTransit](docs/adr/0002-async-messaging-masstransit.md)
+- [0003: One database per service](docs/adr/0003-database-per-service.md)
+- [0004: No Outbox Pattern (yet)](docs/adr/0004-no-outbox-yet.md)
 
-- **Idempotência**: Accounts.API mantém uma tabela `ProcessedMessages` (chave = `TransactionId`). Antes de aplicar um `TransactionRegistered`, o consumer verifica se aquele `TransactionId` já foi processado — se sim, ignora. Isso protege contra reentrega de mensagens (at-least-once delivery), garantida por teste automatizado.
-- **Compensação**: se o saldo for insuficiente (ou a conta não existir), o Accounts.API publica `TransactionRejected` em vez de lançar a exceção adiante — é a "perna de volta" da saga coreografada.
-- **O que acontece se o Accounts.API cair?** As mensagens `TransactionRegistered` se acumulam na fila do RabbitMQ; nenhuma transação é perdida, só fica `Pending` até o serviço voltar e a fila ser drenada.
-- **Sem timeout de saga**: uma transação pode, em teoria, ficar `Pending` para sempre se a mensagem se perder de forma irrecuperável. Um timeout/job de reconciliação é um próximo passo natural (ver Limitações).
+## Eventual consistency and idempotency
 
-## Testes
+- **Idempotency**: Accounts.API keeps a `ProcessedMessages` table (key = `TransactionId`). Before applying a `TransactionRegistered` event, the consumer checks whether that `TransactionId` has already been processed and, if so, ignores it. This protects against message redelivery (at-least-once delivery) and is covered by an automated test.
+- **Compensation**: if the balance is insufficient (or the account does not exist), Accounts.API publishes `TransactionRejected` instead of propagating the exception. This is the "return leg" of the choreographed saga.
+- **What happens if Accounts.API goes down?** `TransactionRegistered` messages build up in the RabbitMQ queue. No transaction is lost; it simply stays `Pending` until the service is back and the queue is drained.
+- **No saga timeout**: in theory, a transaction can stay `Pending` forever if the message is lost beyond recovery. A timeout or reconciliation job is the natural next step (see Known limitations).
 
-23 testes automatizados, cobrindo o que realmente importa em um domínio bancário:
+## Tests
 
-- **Regras de negócio de domínio** (`Account`, `Transaction`): saldo insuficiente, valores inválidos, conta bloqueada, transições de estado inválidas.
-- **O consumer `TransactionRegisteredConsumer`**, com `MassTransit.Testing`: aplica o débito/crédito e publica `TransactionApproved`; **ignora mensagem duplicada** (idempotência); publica `TransactionRejected` sem alterar o saldo quando não há fundos.
+23 automated tests covering what really matters in a banking domain:
+
+- **Domain business rules** (`Account`, `Transaction`): insufficient balance, invalid amounts, blocked accounts and invalid state transitions.
+- **The `TransactionRegisteredConsumer`**, using `MassTransit.Testing`: applies the debit or credit and publishes `TransactionApproved`; **ignores duplicate messages** (idempotency); publishes `TransactionRejected` without changing the balance when funds are insufficient.
 
 ```bash
 dotnet test
 ```
 
-## Limitações conhecidas e roadmap
+## Known limitations and roadmap
 
-Registradas propositalmente — parte de saber o que falta é parte do trabalho de arquitetura:
+Recorded on purpose: knowing what is missing is part of architecture work.
 
-- **Sem Outbox Pattern**: publicar o evento e salvar no banco não são atômicos hoje (ver [ADR 0004](docs/adr/0004-no-outbox-yet.md)); em caso de falha entre os dois passos, pode haver mensagem perdida ou duplicada além do que a idempotência cobre.
-- **Sem autenticação/autorização** entre Gateway e serviços.
-- **Sem observabilidade distribuída** (tracing, correlação de logs entre serviços).
-- **Saga sem timeout**: uma transação pode ficar `Pending` indefinidamente se a mensagem de resposta se perder.
-- **Sem CD**: o pipeline de CI builda e testa (incluindo as imagens Docker); publicar/implantar automaticamente é o próximo passo natural.
+- **No Outbox Pattern**: publishing the event and saving to the database are not atomic today (see [ADR 0004](docs/adr/0004-no-outbox-yet.md)). If a failure occurs between the two steps, a message can be lost or duplicated beyond what idempotency covers.
+- **No authentication or authorisation** between the gateway and the services.
+- **No distributed observability** (tracing, log correlation across services).
+- **Saga without a timeout**: a transaction can stay `Pending` indefinitely if the reply message is lost.
+- **No continuous deployment**: the CI pipeline builds and tests (including the Docker images); automatic publishing and deployment is the natural next step.
 
-## Processo
+## Process
 
-Desenvolvido em sprints curtas, com board de issues no GitHub mapeando cada bloco de trabalho (fundação → domínio → mensageria → infraestrutura → testes → DevOps → documentação). Ver [Issues](https://github.com/luciolimap/BankCore/issues) e [Projects](https://github.com/luciolimap/BankCore/projects) do repositório.
+Built in short sprints, with a GitHub issues board mapping each block of work (foundation → domain → messaging → infrastructure → tests → DevOps → documentation). See the repository's [Issues](https://github.com/luciolimap/BankCore/issues) and [Projects](https://github.com/luciolimap/BankCore/projects).
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
